@@ -5,8 +5,8 @@
 * Chander Govindarajan
 * Ashok Pon Kumar
 
-> Code references link to torch-spyre `main` at [`0adfa223`][main-commit], or,
-> for code that [#5081][pr-5081] adds, to its head at [`29cbdd20`][pr-commit],
+> Code references link to torch-spyre `main` at [`03667ed7`][main-commit], or,
+> for code that [#5081][pr-5081] adds, to its head at [`73dae4f2`][pr-commit],
 > which is [#5081][pr-5081] rebased onto that `main`. [Cases evaluated](#cases-evaluated)
 > says which commit each hardware result comes from.
 
@@ -168,9 +168,8 @@ What each part is:
 | `ComputeOnDevice` | runs the program at `job_bin_ptr`, the address `InitTransfer` loaded it to |
 
 The slot numbers and the count of derived values are not fixed for an op. This
-compile split the add across 20 cores; a compile of the same add at
-[`29cbdd20`][pr-commit] split it across 2, and has 6 derived values and slots
-`[-7, -8, -9]`.
+compile split the add across 20 cores; another compile of the same add split it
+across 2, and has 6 derived values and slots `[-7, -8, -9]`.
 
 There is no host shape, host dtype or input/output role for any argument, and
 nothing says which slot is an address and which is a size. The declared dynamic
@@ -209,7 +208,7 @@ fills.
 
 ### The launch spec
 
-The spec [#5081][pr-5081] at [`29cbdd20`][pr-commit] wrote for the same `[10, 512]` add,
+The spec [#5081][pr-5081] at [`73dae4f2`][pr-commit] wrote for the same `[10, 512]` add,
 whitespace compacted:
 
 ```json
@@ -238,11 +237,14 @@ whitespace compacted:
   "emitter": "sdsc",
   "symbol_kinds": [
     {"kind": "kernel", "base_sym_idx": -1, "offset": 0, "arg_index": 0, "granularity": 0,
-     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1},
+     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1,
+     "outermost_loop": false},
     {"kind": "kernel", "base_sym_idx": -1, "offset": 0, "arg_index": 1, "granularity": 0,
-     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1},
+     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1,
+     "outermost_loop": false},
     {"kind": "kernel", "base_sym_idx": -1, "offset": 0, "arg_index": 2, "granularity": 0,
-     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1}
+     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1,
+     "outermost_loop": false}
   ]
 }
 ```
@@ -276,17 +278,22 @@ the same commit:
   "emitter": "sdsc",
   "symbol_kinds": [
     {"kind": "kernel", "base_sym_idx": -1, "offset": 0, "arg_index": 0, "granularity": 0,
-     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1},
+     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1,
+     "outermost_loop": false},
     {"kind": "kernel", "base_sym_idx": -1, "offset": 0, "arg_index": 1, "granularity": 0,
-     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1},
+     "max_value": 0, "pytorch_sym": "", "core_idx": -1, "split_count": 0, "dim_index": -1,
+     "outermost_loop": false},
     {"kind": "loop_dimension", "base_sym_idx": -1, "offset": 0, "arg_index": 0, "granularity": 64,
-     "max_value": 512, "pytorch_sym": "s77", "core_idx": -1, "split_count": 0, "dim_index": 0}
+     "max_value": 512, "pytorch_sym": "s77", "core_idx": -1, "split_count": 0, "dim_index": 0,
+     "outermost_loop": true}
   ],
   "symbols": {"s77": {}}
 }
 ```
 
-The third slot is the loop count, read from `tensors[0].size(0)`. The layout is
+The third slot is the loop count, read from `tensors[0].size(0)`, and
+`outermost_loop` marks it as the outermost loop of the nest
+([`SymbolKind`][m-symbolkind]). The layout is
 the reservation at the declared maximum, whatever size is bound at launch, so
 its `valid_elements` reports 512 rows. The output's shape reads `s77` because
 the producer folds the exact division ([`_fold_exact_divisions`][p-fold]).
@@ -309,6 +316,7 @@ finds one missing refuses. **Optional** fields are for diagnostics only.
 | `symbol_kinds` | required when non-empty | the runtime-slot descriptors, one `dataclasses.asdict(`[`SymbolKind`][m-symbolkind]`)` per slot | implemented |
 | `symbols` | required when a shape names a symbol | the names a caller binds; proposed content `{name: {max_value, granularity}}` from the slots | implemented as `{name: {}}`; range proposed |
 | `emitter` | optional | `sdsc` or `ktir` | implemented |
+| `provenance` | optional | `{"torch_spyre": <version>}`: the torch-spyre that compiled the folder, so a reader running a different one can warn | proposed |
 
 Field notes:
 
@@ -340,9 +348,7 @@ Field notes:
   without size-1 dimensions, whose strides torch leaves arbitrary
   ([`_stride_mismatch`][p-stride-mismatch]). `tensors_from_spec` refuses a
   nonzero `storage_offset`, since it allocates fresh storage and cannot place a
-  tensor inside a larger one. A tensor with non-contiguous strides is filled by
-  copying from a host tensor with the same strides (B7,
-  [README][p-readme-strided]).
+  tensor inside a larger one.
 * **Device dtype is the contract.** `float16`, `bfloat16` and `bool` all map to
   `SEN169_FP16` ([`types_mapping.h`][m-types-map]), and one compiled folder
   serves all three (A4). A host-dtype difference gives a warning; a device-dtype
@@ -354,6 +360,16 @@ Field notes:
   open.
 * **Scalar operands**, such as the `2` in `x * 2`, become 0-d tensor arguments
   (`shape: []`) with their own slot.
+* **Provenance (proposed).** A folder can be launched by a different build than
+  the one that compiled it, and the slot kinds and layout names a build writes
+  can change between versions. The producer would record
+  `"provenance": {"torch_spyre": "0.6.0.dev858+HEAD.g03667ed7"}`, the version
+  string the kernel cache already keys on
+  ([`_get_torch_spyre_version`][m-ts-version]). `load_kernelspec` compares it
+  with the torch-spyre it runs on and warns when they differ. It never refuses:
+  `version` decides whether a spec can be read, and the layout check whether
+  tensors fit. A spec without the field loads without a warning, so no
+  `version` bump is needed.
 
 The `symbols` range is still proposed. For the gelu above it would be
 `{"s77": {"max_value": 512, "granularity": 64}}`, copied from the
@@ -465,8 +481,7 @@ spyre_cli.launch_spec   (needs torch_spyre._C, because it works with live tensor
                                               and host strides, pool prepended when the
                                               caller supplies one; raises on a layout it
                                               cannot rebuild or a nonzero offset
-  default_tensors(spec, tensors)           -> ones into input and input_output, copied from
-                                              a host tensor with the same strides (smoke test)
+  default_tensors(spec, tensors)           -> ones into input and input_output (smoke test)
   check_tensors_against_spec(spec, tensors, bindings) -> list of problems:
                                               count, pool bytes, shape, host strides and
                                               offset, device dtype, layout and arrangement
@@ -493,7 +508,7 @@ import spyre_cli
 
 spec = spyre_cli.load_kernelspec(folder)                    # what the artifact requires
 tensors = spyre_cli.tensors_from_spec(spec, {"s77": 256})   # allocated, uninitialised
-tensors[0].copy_(my_input)                                  # the caller's own data (B7 if non-contiguous)
+tensors[0].copy_(my_input)                                  # the caller's own data
 assert not spyre_cli.check_tensors_against_spec(spec, tensors, {"s77": 256})
 runner = spyre_cli.launch(*tensors, path=folder)            # keep the runner alive until read back
 torch.testing.assert_close(tensors[1].cpu(), expected)
@@ -523,6 +538,7 @@ side.
 | 3 | dynamic dims: `--bind` and expression folding (done); slot ranges and binding checks; traced size for size-specific kernels | in progress |
 | 4 | layout fidelity: `valid_elements`, host strides and offset, layout comparison without size-1 dims and with the arrangement, failing closed, `input_output`, all-or-nothing specs | done ([#5081][pr-5081]) |
 | 5 | `--list`/`--kernel` for multi-kernel folders, `kernel_provenance` for profiler joins | not started |
+| 6 | `provenance`: the torch-spyre version that compiled the folder, and a warning when `spyre-cli` runs on another | proposed |
 
 Input files and numerical verification are not part of the launch spec: the
 review on [#5081][pr-5081] asked for the Python API first, where the caller owns
@@ -535,10 +551,11 @@ held only the folder, through `spyre-cli`'s own functions, compared against CPU
 or the compiled result. Outputs were prefilled with a sentinel, so "never
 written" is told apart from "written wrong". The kernel cache was off, so the
 spec was the only slot descriptor on disk. † marks a case measured on [#5081][pr-5081] on
-`main` @ `4283b158`; every other case was measured at [`86ae782a`][pr-prev]. B1, B2,
-B4, B5, C1 and C5 changed the spec: their "before" is measured as marked, and
-their "after" at [`29cbdd20`][pr-commit], where B7 was measured too. A7 and D4 were
-measured again at [`29cbdd20`][pr-commit], with the same result.
+`main` @ `4283b158`; every other case was first measured at [`86ae782a`][pr-prev]. B1,
+B2, B4, B5, C1 and C5 changed the spec: their "before" is measured as marked. Their
+"after", and A6, A7, B3, C2, C3, D1, D2, D4, D6, D8 and D10, were measured again at
+[`73dae4f2`][pr-commit] on `main` @ [`03667ed7`][main-commit]. D2 and D6 are given as
+measured there; the rest had the same result.
 
 **A. The basic contract**
 
@@ -557,12 +574,11 @@ measured again at [`29cbdd20`][pr-commit], with the same result.
 | # | case | result | decision |
 |---|---|---|---|
 | B1 † | non-contiguous output (`x.t() * 2`, stride `(1, 128)`) | before: the spec-built tensor got `(256, 1)`; the check passed; 32534/32768 wrong. After: the spec records `(1, 128)`, the spec-built tensor gets it, and the launch is correct | record `stride`, `storage_offset` (added) |
-| B2 † | non-contiguous input (`base.t()`, stride `(1, 256)`) | before: the spec-built tensor got `(128, 1)`; the check passed; 16300/32768 wrong. After: the spec records `(1, 256)`, and with the input written as in B7 the launch is correct | same (added) |
+| B2 † | non-contiguous input (`base.t()`, stride `(1, 256)`) | before: the spec-built tensor got `(128, 1)`; the check passed; 16300/32768 wrong. After: the spec records `(1, 256)`, the input is written with `copy_`, and the launch is correct | same (added) |
 | B3 | `valid_elements` at `10x100` | [#6459][pr-6459] removed the constructor that took no `valid_elements`; the old call now raises `TypeError`, which the consumer turned into a default-layout fallback for every argument. Recorded and passed: the spec-built tensor's `valid_elements` is `{(0, 2): 100, (1,): 10}`, the same as `.to("spyre")`, and the launch is correct | added |
 | B4 | FP8 `_scaled_mm` with `QFP8CH`/`QFP8WT` inputs, given `STANDARD` tensors with the same `device_size`/`stride_map` | before: the check passed, because the layout comparison left out the arrangement, though `SpyreTensorLayout ==` ([C++][m-stl-eq], [Python][m-py-eq]) says unequal; 3836/4096 wrong. After: refused (*expected element arrangement QFP8CH, got STANDARD*). With the spec layouts: correct | compare the arrangement (added) |
 | B5 | the spec names an arrangement this build does not know | before: the consumer fell back to the default layout; the check passed; 48305/57600 wrong on the depthwise conv. After: refused (*its element arrangement '...' is not one this build knows*); the conv's own spec still launches correctly | fail closed (added) |
 | B6 | `mean(dim=-1, keepdim=True)` output, `(512, 1)` | recorded as `device_size [1, 1, 512, 64]`; `torch.empty((512, 1))` gets `[1, 512, 64]`; the two place every element alike, and the launch is correct, but a raw comparison refused it | compare without size-1 device dims (added) |
-| B7 | writing B2's spec-built input (stride `(1, 256)`) with `copy_` from a contiguous host tensor | 32512/32768 elements never written. From a host tensor with the same strides: all correct | the ones fill copies from a host tensor with the destination's strides, and the [README][p-readme-strided] shows the same for a caller's data; the copy itself is outside the launch spec |
 
 **C. Completeness of the spec**
 
@@ -572,18 +588,18 @@ measured again at [`29cbdd20`][pr-commit], with the same result.
 | C2 † | an output another op in the same kernel reads (`a = x + y; return a, a * y`) | `a` recorded as `output`, correctly | no change |
 | C3 † | argument order | for C2 the generated wrapper calls `.run(arg1_1, arg0_1, ...)`: kernel arg 0 is the function's second input | open |
 | C4 † | scalar operand (`x * 2`) | a 0-d tensor argument; the ones-fill makes it 1 | documented |
-| C5 † | an argument the producer cannot record ([`_record_launch_spec_arg`][p-record-skip]); suspected trigger a graph constant | with freezing the compile fails first ([`pass_utils.py`][m-fixedtiled-raise]); none of the 11 kernels compiled had a hole. Before: a hand-made hole failed loudly at launch. After: it is refused at load (*does not describe every argument: arg_index values are [0, 2], expected 0..1*), and a recording failure writes no spec ([test][p-unrecorded-test]) | all or nothing (added) |
+| C5 † | an argument the producer cannot record ([`_record_launch_spec_arg`][p-record-skip]); suspected trigger a graph constant | with freezing the compile fails first ([`propagate_layouts.py`][m-fixedtiled-raise]); none of the 11 kernels compiled had a hole. Before: a hand-made hole failed loudly at launch. After: it is refused at load (*does not describe every argument: arg_index values are [0, 2], expected 0..1*), and a recording failure writes no spec ([test][p-unrecorded-test]) | all or nothing (added) |
 
 **D. Dynamic sizes**
 
 | # | case | result | decision |
 |---|---|---|---|
 | D1 | bare `mark_dynamic`, plain `add`, traced at 10 rows | artifact byte-identical to a static compile †. With the recorded layout, a 20-row launch gets rows 10–19 wrong: they never reach the device | record the traced size (proposed) |
-| D2 † | `mark_dynamic(min, max)` on a plain op (symbolic-SDSC route) | refused at compile ([`async_compile.py`][m-dim-symbols-refused]); a declared dim under a plain op is refused on `main` ([#5937][issue-5937]) | out of scope |
+| D2 | `mark_dynamic(min, max)` on a plain `add`, and a declared dim on a plain `gelu` | both refused at compile with `Unsupported`, before a folder is written ([`create_op_spec`][m-dyn-refused]) | out of scope |
 | D3 † | declared `for_each_tile` kernel, launched without slot descriptors | `Number of inputs provided (2) does not match number of inputs expected (3)` | pass `symbol_kinds` to the runner (added) |
 | D4 | the same, with descriptors | correct at 512, 448, 256, 192, 128, 64 rows (1 stick) and 512, 256, 192, 128, 64 (2 sticks), through the SDK and `spyre launch --bind` | added |
 | D5 | loop output's dim recorded as `64*((s77//64))` | `tensors_from_spec` cannot size it; the check reports a false problem | fold to `s77`, refuse leftovers (added) |
-| D6 | binding 200 (not a multiple of 64) or 576 (above max) | the check passes; the runtime refuses 200 at launch † ([`job_plan.cpp`][m-jobplan-dim]); 576 not launched | check before allocating (proposed) |
+| D6 | binding 200 (not a multiple of 64) or 576 (above max) | the check passes; the runtime refuses both at launch (*outside the declared contract*, [`job_plan.cpp`][m-jobplan-dim]) | check before allocating (proposed) |
 | D7 | binding below the declared minimum (64 < 128) | correct on both kernels | do not record the minimum |
 | D8 | SDK check with no binding | both arguments reported unbound | infer from the tensors (proposed) |
 | D9 † | a plain buffer view instead of the reserved tensor | the check refuses it. Launched anyway: 1 stick correct, 2 sticks wrong in stick 1 | keep the layout check strict |
@@ -702,6 +718,14 @@ Open:
 * **The pool tensor's allocation.** `tensors_from_spec` allocates a plain
   `uint8` tensor; `call_kernel` gives it an explicit `SENINT8` layout
   ([`spyre_kernel.py`][m-call-kernel-pool]). Not compared on the card.
+* **Sharded arguments.** A kernel can take a sharded tensor ([#5754][pr-5754]),
+  which the compiled wrapper allocates with `_spyre_empty_sharded`
+  ([`wrapper.py`][m-wrapper-sharded]) and the runtime addresses one shard per
+  core ([`kernel_runner.py`][m-runner-shard]). The spec records no placement,
+  so `tensors_from_spec` would allocate such an argument unsharded. Should the
+  spec record the placement, or should the producer write no spec for such a
+  kernel? Sharded kernels run only in a multi-chunk device mode today, so this
+  has not been tried on the card.
 * **KTIR folders.** The spec is written on the KTIR path, but no KTIR folder has
   been launched from it on the card. KTIR has no symbolic trip counts today.
 
@@ -725,6 +749,7 @@ Unset, pending review.
 | [#4060][pr-4060] | Give the OpSpec Lab a `--stage ktir` alongside `--stage bundle` | merged |
 | [#5081][pr-5081] | Introduce kernel launchspec and its use in spyre-cli (this RFC's implementation) | open |
 | [#5131][pr-5131] | add example kernels built at test time, with on-device tests | merged |
+| [#5754][pr-5754] | Implement sharded tensor support Phase 1 | merged |
 | [#5179][pr-5179] | `tensor.to("spyre", dynamic=...)` HBM reservation for dynamic shapes | merged |
 | [#5917][pr-5917] | carry a symbolic `for_each_tile` trip count to the bundle | merged |
 | [#6037][pr-6037] | reject fill_/zero_ on partial views, broadcast or sharded views | merged |
@@ -749,6 +774,7 @@ Changes from the first revision:
 * Host data is captured in `codegen_kernel` and passed as `launch_args=`.
 * New sections: what the folder holds today, the Python API, reuse by other
   producers, dynamic dimensions, and cases evaluated.
+* Proposed: a `provenance` field with the torch-spyre version.
 
 <!-- torch-spyre PRs and issues -->
 [pr-4060]: https://github.com/torch-spyre/torch-spyre/pull/4060
@@ -762,87 +788,89 @@ Changes from the first revision:
 [pr-6037]: https://github.com/torch-spyre/torch-spyre/pull/6037
 [pr-6066]: https://github.com/torch-spyre/torch-spyre/pull/6066
 [pr-6459]: https://github.com/torch-spyre/torch-spyre/pull/6459
-[issue-5937]: https://github.com/torch-spyre/torch-spyre/issues/5937
+[pr-5754]: https://github.com/torch-spyre/torch-spyre/pull/5754
 [triton-188]: https://github.com/torch-spyre/triton/pull/188
 
 <!-- commits -->
-[main-commit]: https://github.com/torch-spyre/torch-spyre/commit/0adfa223ba0fac367d021204a6d56b2ca797ffca
-[pr-commit]: https://github.com/dushyantbehl/torch-spyre/commit/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401
+[main-commit]: https://github.com/torch-spyre/torch-spyre/commit/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0
+[pr-commit]: https://github.com/dushyantbehl/torch-spyre/commit/73dae4f2257c1ffd402fde023fd0d38b48791581
 [pr-prev]: https://github.com/dushyantbehl/torch-spyre/commit/86ae782a2c7b2fa3fb868c31337f68ad408a15b9
 
-<!-- torch-spyre main @ 0adfa223 -->
-[m-argrecord]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/tests/op_specs/capture.py#L149-L165
-[m-cache-flag]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/config.py#L570
-[m-cache-gate]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/async_compile.py#L651-L653
-[m-cache-key-bounds]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_cache.py#L409-L424
-[m-call-kernel-pool]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/spyre_kernel.py#L1760
-[m-cli-runner]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/extensions/spyre-cli/spyre_cli/core.py#L30-L31
-[m-codegen-kernel]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/spyre_kernel.py#L1705-L1708
-[m-compute-specs-hash]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_cache.py#L335
-[m-concretize]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/codegen/superdsc.py#L1959-L1982
-[m-dataformats]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_C.pyi#L153
-[m-define-kernel]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/scheduler.py#L654-L665
-[m-dim-symbols-refused]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/async_compile.py#L246
-[m-fill-partial]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/spyre_mem.cpp#L2458-L2464
-[m-fixedtiled]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/ir.py#L90-L129
-[m-fixedtiled-raise]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/pass_utils.py#L199-L200
-[m-generate-bundle]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/codegen/bundle.py#L139
-[m-jobplan-dim]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/job_plan.cpp#L157-L193
-[m-ktir-flag]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/config.py#L138
-[m-loopdim-kind]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/codegen/bundle.py#L426-L432
-[m-pool-frontend]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/config.py#L91-L107
-[m-prepare-kernel]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_C.pyi#L557
-[m-py-ctors]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/module.cpp#L563-L575
-[m-py-eq]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/module.cpp#L558
-[m-runner]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_runner.py#L108-L200
-[m-runner-legacy]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_runner.py#L194-L200
-[m-runner-typed]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_runner.py#L152-L165
-[m-save-sk]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/kernel_cache.py#L895-L902
-[m-save-sk-call]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/async_compile.py#L702
-[m-stl-eq]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/spyre_tensor_impl.h#L298-L305
-[m-symbolkind]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/codegen/compute_ops.py#L36-L255
-[m-tensorarg]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/op_spec.py#L272-L343
-[m-tensorarg-schema]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/kernel_provenance.py#L76
-[m-triton]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/execution/async_compile.py#L459-L463
-[m-types-map]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/csrc/types_mapping.h#L65-L72
-[m-wrapper-alloc]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/wrapper.py#L105-L111
-[m-wrapper-imports]: https://github.com/torch-spyre/torch-spyre/blob/0adfa223ba0fac367d021204a6d56b2ca797ffca/torch_spyre/_inductor/wrapper.py#L38-L45
+<!-- torch-spyre main @ 03667ed7 -->
+[m-argrecord]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/tests/op_specs/capture.py#L149-L165
+[m-cache-flag]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/config.py#L586
+[m-cache-gate]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/async_compile.py#L642-L644
+[m-cache-key-bounds]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_cache.py#L409-L424
+[m-call-kernel-pool]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/spyre_kernel.py#L1976
+[m-cli-runner]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/extensions/spyre-cli/spyre_cli/core.py#L30-L31
+[m-codegen-kernel]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/spyre_kernel.py#L1921-L1924
+[m-compute-specs-hash]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_cache.py#L335
+[m-concretize]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/codegen/superdsc.py#L2101-L2120
+[m-dataformats]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_C.pyi#L175
+[m-define-kernel]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/scheduler.py#L590-L601
+[m-dyn-refused]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/spyre_kernel.py#L1369-L1407
+[m-fill-partial]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/spyre_mem.cpp#L3162-L3168
+[m-fixedtiled]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/ir.py#L90-L129
+[m-fixedtiled-raise]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/propagate_layouts.py#L172-L175
+[m-generate-bundle]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/codegen/bundle.py#L190
+[m-jobplan-dim]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/job_plan.cpp#L219-L255
+[m-ktir-flag]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/config.py#L138
+[m-loopdim-kind]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/codegen/bundle.py#L472-L479
+[m-pool-frontend]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/config.py#L91-L107
+[m-prepare-kernel]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_C.pyi#L600
+[m-py-ctors]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/module.cpp#L592-L604
+[m-py-eq]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/module.cpp#L584
+[m-runner]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_runner.py#L110-L202
+[m-runner-legacy]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_runner.py#L196-L202
+[m-runner-typed]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_runner.py#L154-L167
+[m-save-sk]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_cache.py#L895-L902
+[m-save-sk-call]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/async_compile.py#L693
+[m-stl-eq]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/spyre_tensor_impl.h#L304-L307
+[m-symbolkind]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/codegen/compute_ops.py#L40-L185
+[m-ts-version]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_cache.py#L226-L236
+[m-tensorarg]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/op_spec.py#L272-L355
+[m-tensorarg-schema]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/kernel_provenance.py#L76
+[m-triton]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/async_compile.py#L447-L451
+[m-types-map]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/csrc/types_mapping.h#L65-L72
+[m-wrapper-alloc]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/wrapper.py#L105-L111
+[m-wrapper-sharded]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/wrapper.py#L95-L102
+[m-runner-shard]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/execution/kernel_runner.py#L40-L48
+[m-wrapper-imports]: https://github.com/torch-spyre/torch-spyre/blob/03667ed786379e46e6d4f0c87a4b991dd5a3e0d0/torch_spyre/_inductor/wrapper.py#L38-L45
 
-<!-- #5081 head @ 29cbdd20 (p-last-wins: the earlier head 86ae782a, for C1's before) -->
-[p-alloc]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L204-L217
-[p-cache-hit]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/execution/async_compile.py#L730-L741
-[p-check]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L349-L466
-[p-cli]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/cli.py#L24-L56
-[p-default-tensors]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L172-L201
-[p-define-kernel]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/scheduler.py#L686-L702
-[p-fold]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1336-L1354
-[p-from-device-layout]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L55-L73
-[p-from-dict]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L183-L214
+<!-- #5081 head @ 73dae4f2 (p-last-wins: the earlier head 86ae782a, for C1's before) -->
+[p-alloc]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L192-L205
+[p-cache-hit]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/execution/async_compile.py#L721-L732
+[p-check]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L337-L454
+[p-cli]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/cli.py#L24-L56
+[p-default-tensors]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L167-L189
+[p-define-kernel]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/scheduler.py#L622-L638
+[p-fold]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L1529-L1547
+[p-from-device-layout]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L55-L73
+[p-from-dict]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L183-L214
 [p-last-wins]: https://github.com/dushyantbehl/torch-spyre/blob/86ae782a2c7b2fa3fb868c31337f68ad408a15b9/torch_spyre/_inductor/spyre_kernel.py#L1394
-[p-launch]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/core.py#L175-L194
-[p-launch-arg-layout]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L39-L73
-[p-launch-args]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1413-L1435
-[p-launch-from-cli]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/core.py#L86-L172
-[p-launch-spec]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L130-L245
-[p-layout-mismatch]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L279-L323
-[p-load-kernelspec]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L76-L89
-[p-load-launch-spec]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L319-L346
-[p-pool-resolve]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/execution/async_compile.py#L287
-[p-pool-tests]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/tests/inductor/test_kernel_launchspec.py#L355-L361
-[p-readme]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/README.md
-[p-readme-strided]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/README.md#L164-L174
-[p-record]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1368-L1411
-[p-record-call]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1816
-[p-record-skip]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1385-L1410
-[p-role-merge]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/spyre_kernel.py#L1393-L1396
-[p-runner-call]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/core.py#L18-L37
-[p-spec-path]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L294-L295
-[p-spyre-layout]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L220-L258
-[p-stride-mismatch]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L326-L346
-[p-symbol-kinds-from-spec]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L92-L110
-[p-tensors-from-spec]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/extensions/spyre-cli/spyre_cli/launch_spec.py#L113-L169
-[p-unrecorded-test]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/tests/inductor/test_kernel_launchspec.py#L264-L289
-[p-unresolved]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/_inductor/codegen/kernel_launchspec.py#L261-L283
-[p-write]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/execution/async_compile.py#L261-L300
-[p-write-ktir]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/execution/async_compile.py#L898
-[p-write-sdsc]: https://github.com/dushyantbehl/torch-spyre/blob/29cbdd20c4fd1934f2143b4d9131cc9e30b1e401/torch_spyre/execution/async_compile.py#L255-L256
+[p-launch]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/core.py#L175-L194
+[p-launch-arg-layout]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L39-L73
+[p-launch-args]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L1606-L1628
+[p-launch-from-cli]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/core.py#L86-L172
+[p-launch-spec]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L130-L245
+[p-layout-mismatch]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L267-L311
+[p-load-kernelspec]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L76-L89
+[p-load-launch-spec]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L319-L346
+[p-pool-resolve]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/execution/async_compile.py#L275
+[p-pool-tests]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/tests/inductor/test_kernel_launchspec.py#L355-L361
+[p-readme]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/README.md
+[p-record]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L1561-L1604
+[p-record-call]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L2032
+[p-record-skip]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L1578-L1603
+[p-role-merge]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/spyre_kernel.py#L1586-L1589
+[p-runner-call]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/core.py#L18-L37
+[p-spec-path]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L294-L295
+[p-spyre-layout]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L208-L246
+[p-stride-mismatch]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L314-L334
+[p-symbol-kinds-from-spec]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L92-L110
+[p-tensors-from-spec]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/extensions/spyre-cli/spyre_cli/launch_spec.py#L113-L164
+[p-unrecorded-test]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/tests/inductor/test_kernel_launchspec.py#L264-L289
+[p-unresolved]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/_inductor/codegen/kernel_launchspec.py#L261-L283
+[p-write]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/execution/async_compile.py#L249-L288
+[p-write-ktir]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/execution/async_compile.py#L889
+[p-write-sdsc]: https://github.com/dushyantbehl/torch-spyre/blob/73dae4f2257c1ffd402fde023fd0d38b48791581/torch_spyre/execution/async_compile.py#L243-L244
